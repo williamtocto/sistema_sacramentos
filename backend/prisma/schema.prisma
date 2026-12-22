@@ -1,0 +1,617 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS DEL SISTEMA DE SACRAMENTOS - PARROQUIA SAN PEDRO DE SAYAUSÍ
+// ============================================================================
+
+enum Sexo {
+  MASCULINO
+  FEMENINO
+}
+
+enum RolParticipante {
+  PADRINO
+  MADRINA
+  TESTIGO
+}
+
+enum TipoTramite {
+  BAUTIZO
+  COMUNION
+  CONFIRMACION
+  MATRIMONIO
+  DEFUNCION
+  CERTIFICADO
+  OTRO
+}
+
+enum EstadoPago {
+  PAGADO
+  EXONERADO
+  PENDIENTE
+}
+
+enum MetodoPago {
+  EFECTIVO
+  TRANSFERENCIA
+  TARJETA
+  OTRO
+}
+
+// ============================================================================
+// 1. ENTIDAD CENTRAL NORMALIZADA: PERSONA
+// Evita duplicación entre bautizados, comulgantes, confirmandos, padres,
+// padrinos, esposos, testigos y difuntos.
+// ============================================================================
+
+model Persona {
+  id              Int       @id @default(autoincrement())
+  /// Cédula ecuatoriana normalizada (10 dígitos). Única en BD; NULL solo en registros históricos antiguos.
+  cedula          String?   @unique @db.VarChar(13)
+  apellidos       String    @db.VarChar(100)
+  nombres         String    @db.VarChar(100)
+  fechaNacimiento DateTime? @db.Date
+  lugarNacimiento String?   @db.VarChar(120)
+  sexo            Sexo?
+  telefono        String?   @db.VarChar(25)
+  direccion       String?   @db.VarChar(200)
+
+  // Filiación normalizada (auto-relación a Persona)
+  padreId        Int?
+  padre          Persona?  @relation("PersonaPadre", fields: [padreId], references: [id], onDelete: SetNull)
+  hijosComoPadre Persona[] @relation("PersonaPadre")
+
+  madreId        Int?
+  madre          Persona?  @relation("PersonaMadre", fields: [madreId], references: [id], onDelete: SetNull)
+  hijosComoMadre Persona[] @relation("PersonaMadre")
+
+  // Sacramentos recibidos (relación 1:1 para sacramentos irrepetibles)
+  bautizo      Bautizo?
+  comunion     Comunion?
+  confirmacion Confirmacion?
+  defuncion    Defuncion?
+
+  // Matrimonios (1:N para soportar segundas nupcias por viudez)
+  matrimoniosComoEsposo Matrimonio[] @relation("MatrimonioEsposo")
+  matrimoniosComoEsposa Matrimonio[] @relation("MatrimonioEsposa")
+
+  // Participación como padrino, madrina o testigo en cualquier sacramento
+  participaciones ParticipanteSacramento[]
+
+  // Historial de partidas/certificados entregados
+  entregasPartidas EntregaPartida[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([apellidos, nombres])
+  @@map("personas")
+}
+
+// ============================================================================
+// 2. PÁRROCOS / SACERDOTES / MINISTROS (PARROCO.DBF)
+// ============================================================================
+
+model Parroco {
+  id              Int     @id @default(autoincrement())
+  /// Cédula ecuatoriana del sacerdote (COD_PAR). Única en BD.
+  cedula          String? @unique @db.VarChar(13)
+  titulo          String  @default("Pbro.") @db.VarChar(30)
+  apellidos       String  @db.VarChar(100)
+  nombres         String  @db.VarChar(100)
+  /// Comunidad o congregación (COM_PAR: ej. DIOCESANO, MXY)
+  comunidad       String? @db.VarChar(80)
+  /// Teléfono de contacto (TEL_PAR)
+  telefono        String? @db.VarChar(25)
+  /// Observaciones adicionales (OBS_PAR)
+  observaciones   String? @db.Text
+  /// Indica si es el párroco actual que firma certificados por defecto
+  esParrocoActual Boolean @default(false)
+  activo          Boolean @default(true)
+
+  // Relaciones como ministro celebrante y como párroco certificador
+  bautizosCelebrados        Bautizo[]        @relation("BautizoMinistro")
+  bautizosCertificados      Bautizo[]        @relation("BautizoParroco")
+  comunionesCelebradas      Comunion[]       @relation("ComunionMinistro")
+  comunionesCertificadas    Comunion[]       @relation("ComunionParroco")
+  confirmacionesCelebradas  Confirmacion[]   @relation("ConfirmacionMinistro")
+  confirmacionesCertificadas Confirmacion[]  @relation("ConfirmacionParroco")
+  matrimoniosCelebrados     Matrimonio[]     @relation("MatrimonioMinistro")
+  matrimoniosCertificados   Matrimonio[]     @relation("MatrimonioParroco")
+  defuncionesCelebradas     Defuncion[]      @relation("DefuncionMinistro")
+  defuncionesCertificadas   Defuncion[]      @relation("DefuncionParroco")
+  entregasPartidas          EntregaPartida[]
+  avisosMatrimonio          AvisoMatrimonio[]
+  certificadosSolteria      CertificadoSolteria[]
+  certificadosMatrimonio    CertificadoMatrimonioEmitido[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([apellidos, nombres])
+  @@map("parrocos")
+}
+
+// ============================================================================
+// 3. CONFIGURACIÓN PARROQUIAL Y ARANCELES / PAGOS (UTILITARIOS)
+// ============================================================================
+
+model ConfiguracionParroquia {
+  id                Int      @id @default(1)
+  nombreParroquia   String   @default("Parroquia Eclesiástica San Pedro de Sayausí") @db.VarChar(150)
+  arquidiocesis     String   @default("Arquidiócesis de Cuenca") @db.VarChar(120)
+  iglesiaPorDefecto String   @default("San Pedro de Sayausí") @db.VarChar(120)
+  parroquiaCivil    String   @default("Sayausí") @db.VarChar(80)
+  ciudad            String   @default("Cuenca") @db.VarChar(80)
+  pais              String   @default("Ecuador") @db.VarChar(60)
+  direccion         String?  @db.VarChar(200)
+  telefono          String?  @db.VarChar(30)
+  movil             String?  @db.VarChar(30)
+  correo            String?  @db.VarChar(120)
+  ruc               String?  @db.VarChar(13)
+  pieCertificado    String?  @db.Text
+  updatedAt         DateTime @updatedAt
+
+  @@map("configuracion_parroquia")
+}
+
+model TipoArancel {
+  id          Int         @id @default(autoincrement())
+  codigo      String      @unique @db.VarChar(30)
+  nombre      String      @db.VarChar(120)
+  categoria   TipoTramite
+  valor       Decimal     @db.Decimal(10, 2)
+  descripcion String?     @db.Text
+  activo      Boolean     @default(true)
+
+  pagos RegistroPago[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("tipos_arancel")
+}
+
+model RegistroPago {
+  id                Int          @id @default(autoincrement())
+  tipoArancelId     Int?
+  tipoArancel       TipoArancel? @relation(fields: [tipoArancelId], references: [id], onDelete: SetNull)
+  estado            EstadoPago   @default(PAGADO)
+  monto             Decimal      @default(0) @db.Decimal(10, 2)
+  metodoPago        MetodoPago?  @default(EFECTIVO)
+  numeroRecibo      String?      @db.VarChar(40)
+  fechaPago         DateTime?    @db.Date
+  motivoExoneracion String?      @db.VarChar(255)
+  observaciones     String?      @db.Text
+
+  // Vínculo opcional 1:1 con el sacramento o certificado pagado
+  bautizo        Bautizo?
+  comunion       Comunion?
+  confirmacion   Confirmacion?
+  matrimonio     Matrimonio?
+  defuncion      Defuncion?
+  entregaPartida EntregaPartida?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("registros_pago")
+}
+
+// ============================================================================
+// 4. PARTICIPANTES DE SACRAMENTOS (PADRINOS, MADRINAS, TESTIGOS)
+// Normaliza PAD_UNO..PAD_CUAT, PADRINO/MADRINA, PADRINOS y TEST_UNO/TEST_DOS.
+// ============================================================================
+
+model ParticipanteSacramento {
+  id        Int             @id @default(autoincrement())
+  personaId Int
+  persona   Persona         @relation(fields: [personaId], references: [id], onDelete: Restrict)
+  rol       RolParticipante @default(PADRINO)
+  orden     Int             @default(1)
+
+  bautizoId Int?
+  bautizo   Bautizo? @relation(fields: [bautizoId], references: [id], onDelete: Cascade)
+
+  comunionId Int?
+  comunion   Comunion? @relation(fields: [comunionId], references: [id], onDelete: Cascade)
+
+  confirmacionId Int?
+  confirmacion   Confirmacion? @relation(fields: [confirmacionId], references: [id], onDelete: Cascade)
+
+  matrimonioId Int?
+  matrimonio   Matrimonio? @relation(fields: [matrimonioId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([personaId])
+  @@index([bautizoId])
+  @@index([comunionId])
+  @@index([confirmacionId])
+  @@index([matrimonioId])
+  @@map("participantes_sacramento")
+}
+
+// ============================================================================
+// 5. FASE 1: BAUTIZO (bautismo.dbf - 27 campos normalizados)
+// ============================================================================
+
+model Bautizo {
+  id        Int     @id @default(autoincrement())
+  personaId Int     @unique
+  persona   Persona @relation(fields: [personaId], references: [id], onDelete: Restrict)
+
+  // Datos del Libro Parroquial (LIBRO, FOLIO, NÚMERO)
+  libro      String @db.VarChar(15)
+  folio      String @db.VarChar(15)
+  numeroActa String @db.VarChar(20)
+
+  // Datos del Registro Civil ecuatoriano (AÑO, TOMO, FOLIO_R, ACTA, PARROQUIA)
+  rcAnio      String? @db.VarChar(10)
+  rcTomo      String? @db.VarChar(15)
+  rcFolio     String? @db.VarChar(15)
+  rcActa      String? @db.VarChar(20)
+  rcParroquia String? @db.VarChar(60)
+
+  // Datos de la celebración (IGLESIA, LUG_BAU, DIA/MES/AÑO_BAU)
+  iglesia      String   @default("San Pedro de Sayausí") @db.VarChar(100)
+  lugarBautizo String   @default("Sayausí") @db.VarChar(100)
+  fechaBautizo DateTime @db.Date
+
+  // Sacerdote celebrante (SAC_BAU) y Párroco que firma (PARROCO)
+  ministroId      Int?
+  ministro        Parroco? @relation("BautizoMinistro", fields: [ministroId], references: [id], onDelete: SetNull)
+  ministroExterno String?  @db.VarChar(120)
+
+  parrocoId Int?
+  parroco   Parroco? @relation("BautizoParroco", fields: [parrocoId], references: [id], onDelete: SetNull)
+
+  // Padrinos (PAD_UNO, PAD_DOS, PAD_TRES, PAD_CUAT)
+  padrinos ParticipanteSacramento[]
+
+  // Observaciones y Notas Marginales (OBS_BAU)
+  notaMarginal String? @db.Text
+
+  // Pago / Arancel
+  pagoId Int?          @unique
+  pago   RegistroPago? @relation(fields: [pagoId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([libro, folio, numeroActa])
+  @@index([fechaBautizo])
+  @@map("bautizos")
+}
+
+// ============================================================================
+// 6. FASE 1: PRIMERA COMUNIÓN (COMUNION.DBF - 20 campos normalizados)
+// ============================================================================
+
+model Comunion {
+  id        Int     @id @default(autoincrement())
+  personaId Int     @unique
+  persona   Persona @relation(fields: [personaId], references: [id], onDelete: Restrict)
+
+  // Datos del Libro Parroquial (LIBRO, PAGINA, ACTA)
+  libro      String @db.VarChar(15)
+  pagina     String @db.VarChar(15)
+  numeroActa String @db.VarChar(20)
+
+  // Datos de la celebración (IGL_COM, LUG_COM, DIA/MES/AÑO_COM, CAT_COM)
+  iglesia       String   @default("San Pedro de Sayausí") @db.VarChar(100)
+  lugarComunion String   @default("Sayausí") @db.VarChar(100)
+  fechaComunion DateTime @db.Date
+  /// Centro de catequesis o catequista (CAT_COM)
+  catequesis    String?  @db.VarChar(120)
+
+  // Sacerdote celebrante (SAC_COM) y Párroco
+  ministroId      Int?
+  ministro        Parroco? @relation("ComunionMinistro", fields: [ministroId], references: [id], onDelete: SetNull)
+  ministroExterno String?  @db.VarChar(120)
+
+  parrocoId Int?
+  parroco   Parroco? @relation("ComunionParroco", fields: [parrocoId], references: [id], onDelete: SetNull)
+
+  // Padrino y Madrina (PADRINO, MADRINA)
+  padrinos ParticipanteSacramento[]
+
+  // Observaciones / Referencia de Bautizo (OBS_BAU)
+  notaMarginal String? @db.Text
+
+  // Pago / Arancel
+  pagoId Int?          @unique
+  pago   RegistroPago? @relation(fields: [pagoId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([libro, pagina, numeroActa])
+  @@index([fechaComunion])
+  @@map("comuniones")
+}
+
+// ============================================================================
+// 7. FASE 1: CONFIRMACIÓN (CONFIRMA.DBF - 23 campos normalizados)
+// ============================================================================
+
+model Confirmacion {
+  id        Int     @id @default(autoincrement())
+  personaId Int     @unique
+  persona   Persona @relation(fields: [personaId], references: [id], onDelete: Restrict)
+
+  // Datos del Libro Parroquial (LIBRO, PAGINA, ACTA)
+  libro      String @db.VarChar(15)
+  pagina     String @db.VarChar(15)
+  numeroActa String @db.VarChar(20)
+
+  // Datos de la celebración (IGL_CON, LUG_CON, DIA/MES/AÑO_CON)
+  iglesia           String   @default("San Pedro de Sayausí") @db.VarChar(100)
+  lugarConfirmacion String   @default("Sayausí") @db.VarChar(100)
+  fechaConfirmacion DateTime @db.Date
+
+  // Obispo o Ministro Delegado (OBISPO) y Párroco
+  ministroId     Int?
+  ministro       Parroco? @relation("ConfirmacionMinistro", fields: [ministroId], references: [id], onDelete: SetNull)
+  obispoMinistro String?  @db.VarChar(150)
+
+  parrocoId Int?
+  parroco   Parroco? @relation("ConfirmacionParroco", fields: [parrocoId], references: [id], onDelete: SetNull)
+
+  // Referencia de Bautizo (IGL_BAU, LUG_BAU, DIA/MES/AÑO_BAU) para bautizados externos o históricos
+  iglesiaBautizo  String?   @db.VarChar(100)
+  lugarBautizo    String?   @db.VarChar(100)
+  fechaBautizoRef DateTime? @db.Date
+
+  // Padrinos (PADRINOS)
+  padrinos ParticipanteSacramento[]
+
+  // Observaciones y Notas Marginales (OBS_CON)
+  notaMarginal String? @db.Text
+
+  // Pago / Arancel
+  pagoId Int?          @unique
+  pago   RegistroPago? @relation(fields: [pagoId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([libro, pagina, numeroActa])
+  @@index([fechaConfirmacion])
+  @@map("confirmaciones")
+}
+
+// ============================================================================
+// 8. FASE 2 (ESCALABILIDAD): MATRIMONIO, NOTIFICACIONES, AVISOS, DEFUNCIÓN
+// Preparado para expansión directa basada en ACTMAT, NOTMAT, AVIMAT, defunc, ENT_PAR.
+// ============================================================================
+
+model Matrimonio {
+  id       Int     @id @default(autoincrement())
+  esposoId Int
+  esposo   Persona @relation("MatrimonioEsposo", fields: [esposoId], references: [id], onDelete: Restrict)
+  esposaId Int
+  esposa   Persona @relation("MatrimonioEsposa", fields: [esposaId], references: [id], onDelete: Restrict)
+
+  // Libro Parroquial (LIBRO, FOLIO, NÚMERO)
+  libro      String @db.VarChar(15)
+  folio      String @db.VarChar(15)
+  numeroActa String @db.VarChar(20)
+
+  // Registro Civil (AÑO, TOMO, FOLIO_R, ACTA, PARROQUIA)
+  rcAnio      String? @db.VarChar(10)
+  rcTomo      String? @db.VarChar(15)
+  rcFolio     String? @db.VarChar(15)
+  rcActa      String? @db.VarChar(20)
+  rcParroquia String? @db.VarChar(60)
+
+  fechaMatrimonio DateTime @db.Date
+
+  ministroId      Int?
+  ministro        Parroco? @relation("MatrimonioMinistro", fields: [ministroId], references: [id], onDelete: SetNull)
+  ministroExterno String?  @db.VarChar(120)
+
+  parrocoId Int?
+  parroco   Parroco? @relation("MatrimonioParroco", fields: [parrocoId], references: [id], onDelete: SetNull)
+
+  // Testigos y Padrinos (TEST_UNO, TEST_DOS)
+  participantes ParticipanteSacramento[]
+
+  notaMarginal String? @db.Text
+
+  pagoId Int?          @unique
+  pago   RegistroPago? @relation(fields: [pagoId], references: [id], onDelete: SetNull)
+
+  notificaciones       NotificacionMatrimonio[]
+  avisos               AvisoMatrimonio[]
+  certificadosEmitidos CertificadoMatrimonioEmitido[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([libro, folio, numeroActa])
+  @@index([fechaMatrimonio])
+  @@map("matrimonios")
+}
+
+model NotificacionMatrimonio {
+  id              Int         @id @default(autoincrement())
+  matrimonioId    Int?
+  matrimonio      Matrimonio? @relation(fields: [matrimonioId], references: [id], onDelete: SetNull)
+  contrayente     String      @db.VarChar(120)
+  conyuge         String      @db.VarChar(120)
+  padresTexto     String?     @db.VarChar(200)
+  iglesiaBautizo  String?     @db.VarChar(100)
+  lugarBautizo    String?     @db.VarChar(100)
+  fechaBautizo    DateTime?   @db.Date
+  tomo            String?     @db.VarChar(15)
+  pagina          String?     @db.VarChar(15)
+  acta            String?     @db.VarChar(20)
+  fechaMatrimonio DateTime?   @db.Date
+  observaciones   String?     @db.Text
+  createdAt       DateTime    @default(now())
+
+  @@map("notificaciones_matrimonio")
+}
+
+model AvisoMatrimonio {
+  id                  Int         @id @default(autoincrement())
+  matrimonioId        Int?
+  matrimonio          Matrimonio? @relation(fields: [matrimonioId], references: [id], onDelete: SetNull)
+  parroquiaDestino    String?     @db.VarChar(150)
+  fechaEmision        DateTime?   @db.Date
+  parrocoId           Int?
+  parroco             Parroco?    @relation(fields: [parrocoId], references: [id], onDelete: SetNull)
+  contrayente         String      @db.VarChar(120)
+  conyuge             String      @db.VarChar(120)
+  padresTexto         String?     @db.VarChar(200)
+  iglesiaBautizo      String?     @db.VarChar(100)
+  lugarBautizo        String?     @db.VarChar(100)
+  fechaBautizo        DateTime?   @db.Date
+  tomo                String?     @db.VarChar(15)
+  folio               String?     @db.VarChar(15)
+  numero              String?     @db.VarChar(20)
+  lugarMatrimonio     String?     @db.VarChar(100)
+  fechaMatrimonio     DateTime?   @db.Date
+  talonParrocoDestino String?     @db.VarChar(150)
+  talonParroquia      String?     @db.VarChar(150)
+  talonPagina         String?     @db.VarChar(20)
+  talonNumero         String?     @db.VarChar(20)
+  talonTomo           String?     @db.VarChar(20)
+  talonNombre         String?     @db.VarChar(150)
+  observaciones       String?     @db.Text
+  createdAt           DateTime    @default(now())
+
+  @@map("avisos_matrimonio")
+}
+
+model CertificadoSolteria {
+  id                     Int      @id @default(autoincrement())
+  tratamientoSolicitante String   @default("Sr.") @db.VarChar(20)
+  solicitante            String   @db.VarChar(150)
+  tratamientoTestigo1    String   @default("Sr.") @db.VarChar(20)
+  testigo1               String   @db.VarChar(150)
+  tratamientoTestigo2    String   @default("Sr.") @db.VarChar(20)
+  testigo2               String   @db.VarChar(150)
+  parroquiaDomicilio     String   @default("SAN PEDRO DE SAYAUSÍ") @db.VarChar(120)
+  aniosDomicilio         String?  @db.VarChar(30)
+  estadoCivil            String   @default("SOLTERO") @db.VarChar(30)
+  tratamientoPareja      String   @default("Srta.") @db.VarChar(20)
+  parejaNombre           String   @db.VarChar(150)
+  parejaParroquia        String?  @db.VarChar(120)
+  impedimentoTexto       String   @default("NO") @db.VarChar(40)
+  fechaEmision           DateTime @default(now()) @db.Date
+  parrocoId              Int?
+  parroco                Parroco? @relation(fields: [parrocoId], references: [id], onDelete: SetNull)
+  observaciones          String?  @db.Text
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  @@index([solicitante])
+  @@index([fechaEmision])
+  @@map("certificados_solteria")
+}
+
+model CertificadoMatrimonioEmitido {
+  id                   Int         @id @default(autoincrement())
+  matrimonioId         Int?
+  matrimonio           Matrimonio? @relation(fields: [matrimonioId], references: [id], onDelete: SetNull)
+  tomo                 String      @db.VarChar(20)
+  folio                String      @db.VarChar(20)
+  numero               String      @db.VarChar(20)
+  esposoNombre         String      @db.VarChar(150)
+  esposaNombre         String      @db.VarChar(150)
+  parroquiaCelebracion String      @default("SAN PEDRO DE SAYAUSÍ") @db.VarChar(150)
+  fechaMatrimonio      DateTime    @db.Date
+  ministroCelebrante   String?     @db.VarChar(150)
+  testigosTexto        String?     @db.VarChar(250)
+  padrinosTexto        String?     @db.VarChar(250)
+  rcLugar              String?     @db.VarChar(120)
+  rcAnio               String?     @db.VarChar(15)
+  rcTomo               String?     @db.VarChar(20)
+  rcFolio              String?     @db.VarChar(20)
+  rcNumero             String?     @db.VarChar(20)
+  lugarEmision         String?     @db.VarChar(80)
+  fechaEmision         DateTime    @default(now()) @db.Date
+  parrocoId            Int?
+  parroco              Parroco?    @relation(fields: [parrocoId], references: [id], onDelete: SetNull)
+  observaciones        String?     @db.Text
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+
+  @@index([esposoNombre])
+  @@index([esposaNombre])
+  @@index([fechaMatrimonio])
+  @@map("certificados_matrimonio")
+}
+
+model Defuncion {
+  id        Int     @id @default(autoincrement())
+  personaId Int     @unique
+  persona   Persona @relation(fields: [personaId], references: [id], onDelete: Restrict)
+
+  // Libro Parroquial (LIBRO, FOLIO, NÚMERO)
+  libro      String @db.VarChar(15)
+  folio      String @db.VarChar(15)
+  numeroActa String @db.VarChar(20)
+
+  // Registro Civil (AÑO, TOMO, FOLIO_R, ACTA, PARROQUIA)
+  rcAnio      String? @db.VarChar(10)
+  rcTomo      String? @db.VarChar(15)
+  rcFolio     String? @db.VarChar(15)
+  rcActa      String? @db.VarChar(20)
+  rcParroquia String? @db.VarChar(60)
+
+  iglesia            String    @default("San Pedro de Sayausí") @db.VarChar(100)
+  lugarCelebracion   String    @default("Sayausí") @db.VarChar(100)
+  fechaCelebracion   DateTime  @db.Date
+  lugarFallecimiento String?   @db.VarChar(100)
+  fechaFallecimiento DateTime? @db.Date
+  edad               Int?
+  causaMuerte        String?   @db.VarChar(150)
+  cementerio         String?   @db.VarChar(120)
+
+  ministroId      Int?
+  ministro        Parroco? @relation("DefuncionMinistro", fields: [ministroId], references: [id], onDelete: SetNull)
+  ministroExterno String?  @db.VarChar(120)
+
+  parrocoId Int?
+  parroco   Parroco? @relation("DefuncionParroco", fields: [parrocoId], references: [id], onDelete: SetNull)
+
+  notaMarginal String? @db.Text
+
+  pagoId Int?          @unique
+  pago   RegistroPago? @relation(fields: [pagoId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([libro, folio, numeroActa])
+  @@index([fechaCelebracion])
+  @@map("defunciones")
+}
+
+model EntregaPartida {
+  id              Int           @id @default(autoincrement())
+  numeroFactura   Int?
+  tipoCertificado TipoTramite   @default(CERTIFICADO)
+  fechaEntrega    DateTime      @default(now()) @db.Date
+  personaId       Int?
+  persona         Persona?      @relation(fields: [personaId], references: [id], onDelete: SetNull)
+  parrocoId       Int?
+  parroco         Parroco?      @relation(fields: [parrocoId], references: [id], onDelete: SetNull)
+  lugar           String?       @db.VarChar(60)
+  observaciones   String?       @db.Text
+  pagoId          Int?          @unique
+  pago            RegistroPago? @relation(fields: [pagoId], references: [id], onDelete: SetNull)
+  createdAt       DateTime      @default(now())
+
+  @@map("entregas_partidas")
+}
